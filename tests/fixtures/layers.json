@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "bootstrap_path": "/opt/reachy-mini-layers/bootstrap",
+  "layers": [
+    {
+      "name": "movement-diagnostics",
+      "version": "test",
+      "kind": "temporary diagnostic",
+      "path": "/opt/reachy-mini-layers/movement-diagnostics",
+      "legacy_paths": ["/opt/movement-diagnostic-instrument"],
+      "order": 10,
+      "hook": "expose_targets",
+      "required_files": ["expose_targets.py", "verify_overlay.py"],
+      "compatible_daemon_versions": ["1.10.0"],
+      "sha256": {},
+      "verifier": {"type": "movement_diagnostics"}
+    },
+    {
+      "name": "body-yaw-calibration",
+      "version": "test",
+      "kind": "permanent correction",
+      "path": "/opt/reachy-mini-layers/body-yaw-calibration",
+      "legacy_paths": [],
+      "order": 20,
+      "hook": "body_yaw_calibration",
+      "required_files": ["body_yaw_calibration.py", "verify.py"],
+      "compatible_daemon_versions": ["1.10.0"],
+      "sha256": {},
+      "verifier": {"type": "body_yaw_calibration"}
+    },
+    {
+      "name": "body-motor-igain",
+      "version": "test",
+      "kind": "permanent correction",
+      "path": "/opt/reachy-mini-layers/body-motor-igain",
+      "legacy_paths": [],
+      "order": 25,
+      "hook": "body_motor_igain",
+      "required_files": ["body_motor_igain.py", "verify.py"],
+      "compatible_daemon_versions": ["1.10.0"],
+      "sha256": {},
+      "verifier": {"type": "body_motor_igain"}
+    },
+    {
+      "name": "face-loss-return",
+      "version": "test",
+      "kind": "permanent safety correction",
+      "path": "/opt/reachy-mini-layers/face-loss-return",
+      "legacy_paths": [],
+      "order": 30,
+      "hook": "face_loss_return",
+      "required_files": ["face_loss_return.py", "verify.py"],
+      "compatible_daemon_versions": ["1.10.0"],
+      "sha256": {},
+      "verifier": {"type": "face_loss_return"}
+    },
+    {
+      "name": "face-frame-sync",
+      "version": "test",
+      "kind": "permanent correction",
+      "path": "/home/pollen/frame_pose_sync_08d9e40ca",
+      "legacy_paths": [],
+      "order": 90,
+      "hook": null,
+      "required_files": ["reachy_mini/media/camera_timestamps.py"],
+      "compatible_daemon_versions": ["1.10.0"],
+      "sha256": {},
+      "verifier": {
+        "type": "import_path",
+        "module": "reachy_mini.media.camera_timestamps"
+      }
+    }
+  ]
+}
