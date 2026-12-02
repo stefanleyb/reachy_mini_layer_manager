@@ -52,6 +52,29 @@ first), owner present.
 5. Hardware acceptance: repeat the September face-following overshoot check
    on 1.15.1.
 
+## Toward a public API (idea, not started)
+
+Goal: something Pollen could offer so daemon modifications are done cleanly.
+An interface to list layers (title, description, compatibility), switch
+them on and off, and reorder them.
+
+- On/off already exists: `set [LAYER...]` is the transaction an API needs.
+- Missing: `title` and `description` in each catalog entry; JSON output.
+- Ordering (decided 2026-12-02): no free reordering. Each layer declares
+  the layers it must load after; the manager refuses an order that breaks a
+  declaration. Order decides which wrapper is outermost (face-loss-return
+  and face-frame-sync both wrap `step_head_tracking`).
+- Security model (proposed 2026-12-02): split by risk. Installing layer
+  code stays SSH/root-only (`deploy`). Choosing among installed, hash-checked,
+  version-gated layers can go through the daemon: a route records the
+  desired set (no root), and a root-owned systemd path unit runs the
+  existing `set`, restarting the daemon from outside. Listing is read-only.
+  Access is then exactly the daemon API's, which today is unauthenticated
+  on the LAN and already exposes restart, so this adds no new kind of risk.
+  Discuss with Pollen before building.
+- Prerequisite: review the robot's SSH access (see the workspace backlog):
+  SSH guards code installation.
+
 ## Boundaries
 
 - Layer code and layer release history belong to the daemon-layer repository.
