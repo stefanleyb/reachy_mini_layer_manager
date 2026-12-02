@@ -39,7 +39,7 @@ deploy_manager() {
     *) echo "unexpected remote temporary path: ${remote_tmp}" >&2; exit 1 ;;
   esac
 
-  ssh_ "mkdir -p '${remote_tmp}/bootstrap' '${remote_tmp}/diagnostics' '${remote_tmp}/calibration' '${remote_tmp}/face-loss-return' '${remote_tmp}/body-motor-igain'"
+  ssh_ "mkdir -p '${remote_tmp}/bootstrap' '${remote_tmp}/diagnostics' '${remote_tmp}/calibration' '${remote_tmp}/face-loss-return' '${remote_tmp}/body-motor-igain' '${remote_tmp}/face-frame-sync'"
   scp_ "${HERE}/layerctl.py" "${HERE}/layer_plan.py" "${MANIFEST_PATH}" \
     "${HERE}/remote_entrypoint.sh" \
     "${TARGET}:${remote_tmp}/"
@@ -58,6 +58,9 @@ deploy_manager() {
   scp_ "${CATALOG_DIR}/layers/body_motor_igain/body_motor_igain.py" \
     "${CATALOG_DIR}/layers/body_motor_igain/verify.py" \
     "${TARGET}:${remote_tmp}/body-motor-igain/"
+  scp_ "${CATALOG_DIR}/layers/face_frame_sync/face_frame_sync.py" \
+    "${CATALOG_DIR}/layers/face_frame_sync/verify.py" \
+    "${TARGET}:${remote_tmp}/face-frame-sync/"
 
   ssh_ "sudo install -d -m 0755 \
       /opt/reachy-mini-layer-manager \
@@ -66,6 +69,7 @@ deploy_manager() {
       /opt/reachy-mini-layers/body-yaw-calibration \
       /opt/reachy-mini-layers/face-loss-return \
       /opt/reachy-mini-layers/body-motor-igain \
+      /opt/reachy-mini-layers/face-frame-sync \
       /etc/reachy-mini-layer-manager; \
     sudo install -m 0755 '${remote_tmp}/layerctl.py' \
       /opt/reachy-mini-layer-manager/layerctl.py; \
@@ -83,6 +87,8 @@ deploy_manager() {
       /opt/reachy-mini-layers/face-loss-return/; \
     sudo install -m 0644 '${remote_tmp}/body-motor-igain/'*.py \
       /opt/reachy-mini-layers/body-motor-igain/; \
+    sudo install -m 0644 '${remote_tmp}/face-frame-sync/'*.py \
+      /opt/reachy-mini-layers/face-frame-sync/; \
     sudo install -m 0755 '${remote_tmp}/remote_entrypoint.sh' \
       /usr/local/bin/reachy-layers; \
     rm -rf '${remote_tmp}'"
@@ -96,7 +102,7 @@ case "${ACTION}" in
     [ "$#" -eq 0 ] || { echo "deploy takes no arguments" >&2; exit 2; }
     deploy_manager
     ;;
-  list|verify|enable|disable)
+  list|verify|enable|disable|set)
     quoted=""
     for arg in "$@"; do
       printf -v escaped '%q' "${arg}"
@@ -105,7 +111,7 @@ case "${ACTION}" in
     ssh_ "sudo /usr/local/bin/reachy-layers '${ACTION}'${quoted}"
     ;;
   *)
-    echo "usage: $0 {deploy|list|verify|enable LAYER|disable LAYER}" >&2
+    echo "usage: $0 {deploy|list|verify|enable LAYER...|disable LAYER...|set [LAYER...]}" >&2
     exit 2
     ;;
 esac

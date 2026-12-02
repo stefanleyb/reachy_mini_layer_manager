@@ -15,9 +15,9 @@ import sys
 import tempfile
 import time
 from typing import Any
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
-from layer_plan import Manifest, adopt, detect_enabled, render_dropin, resolve
+from layer_plan import Manifest, adopt, render_dropin, resolve
 
 
 UNIT = os.environ.get("REACHY_LAYER_UNIT", "reachy-mini-daemon.service")
@@ -46,6 +46,12 @@ LOCK_PATH = Path(
 )
 DAEMON_URL = os.environ.get(
     "REACHY_DAEMON_STATUS_URL", "http://127.0.0.1:8000/api/daemon/status"
+)
+# Stock daemon endpoint: stop without the sleep motion. Without it, every stop
+# runs reset_to_sleep (lift to the awake pose, then the sleep motion) even
+# when the robot is already folded with motors off.
+DAEMON_STOP_URL = os.environ.get(
+    "REACHY_DAEMON_STOP_URL", "http://127.0.0.1:8000/api/daemon/stop?goto_sleep=false"
 )
 
 
@@ -189,8 +195,34 @@ def _wait_daemon() -> None:
     raise LayerError(f"daemon did not return after restart: {last_error}")
 
 
+def _stop_without_motion() -> bool:
+    """Stop the daemon logic without its sleep motion; True if it stopped.
+
+    Only used while motors are disabled. The manager refuses any change unless
+    they are, which means the robot is already folded and limp, so the sleep
+    motion has nothing to do. With motors in any other state, or if the daemon
+    does not answer, the caller falls back to a plain restart, whose stock stop
+    folds the robot safely.
+    """
+    try:
+        if _motor_mode() != "disabled":
+            return False
+        with urlopen(Request(DAEMON_STOP_URL, data=b"", method="POST"), timeout=5):  # noqa: S310
+            pass
+        for _ in range(40):
+            states = {str(v) for v in _find_values(_daemon_status(), "state")}
+            if "stopped" in states:
+                return True
+            time.sleep(0.5)
+    except Exception as exc:  # noqa: BLE001 - fall back to the plain restart
+        print(f"note: daemon not stopped without motion ({exc}); plain restart",
+              file=sys.stderr)
+    return False
+
+
 def _restart() -> None:
     _run([SYSTEMCTL, "daemon-reload"])
+    _stop_without_motion()
     _run([SYSTEMCTL, "restart", UNIT])
     _wait_daemon()
 
@@ -204,38 +236,23 @@ def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> 
     )
     active_path = _active_path(layer, effective_pythonpath)
 
-    if verifier_type == "import_path":
-        module = str(layer.verifier["module"])
-        source = _run(
-            [
-                DAEMON_PYTHON,
-                "-c",
-                f"import {module} as m; print(m.__file__)",
-            ],
-            env=env,
-        )
-        if not Path(source).resolve().is_relative_to(Path(active_path).resolve()):
-            raise LayerError(
-                f"{layer.name}: {module} resolved from {source}, not {active_path}"
-            )
-        return
-
     if verifier_type == "movement_diagnostics":
-        face = manifest.by_name("face-frame-sync")
-        expected_face = (
-            _active_path(face, effective_pythonpath)
-            if face.name in detect_enabled(manifest, effective_pythonpath)
-            else ""
-        )
+        # No package overlay is expected any more: reachy_mini must be the
+        # installed package, which verify() checks for every configuration.
         _run(
             [
                 DAEMON_PYTHON,
                 str(Path(active_path) / "verify_overlay.py"),
                 "127.0.0.1",
                 "8000",
-                expected_face,
             ],
             env=env,
+        )
+        return
+
+    if verifier_type == "face_frame_sync":
+        _run(
+            [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
         )
         return
 
@@ -260,6 +277,36 @@ def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> 
     raise LayerError(f"{layer.name}: unknown verifier type {verifier_type!r}")
 
 
+# Prints the file reachy_mini would be imported from and the installed one.
+_PACKAGE_LOCATION_PROBE = (
+    "import importlib.metadata as m, importlib.util as u, os; "
+    "d = m.distribution('reachy-mini'); "
+    "print(os.path.realpath(u.find_spec('reachy_mini').origin)); "
+    "print(os.path.realpath(str(d.locate_file('reachy_mini/__init__.py'))))"
+)
+
+
+def _check_installed_package_in_use(effective_pythonpath: str) -> None:
+    """Refuse a PYTHONPATH that shadows the installed reachy_mini package.
+
+    A package copy on PYTHONPATH makes the daemon run code other than the
+    version it reports, which every compatibility check here relies on.
+    """
+    env = dict(os.environ)
+    env["PYTHONPATH"] = effective_pythonpath
+    env["REACHY_LAYER_BOOTSTRAP_NO_RUN"] = "1"
+    output = _run([DAEMON_PYTHON, "-c", _PACKAGE_LOCATION_PROBE], env=env)
+    lines = output.splitlines()
+    if len(lines) < 2:
+        raise LayerError(f"cannot locate the reachy_mini package: {output!r}")
+    loaded, installed = lines[-2], lines[-1]
+    if loaded != installed:
+        raise LayerError(
+            f"reachy_mini is loaded from {loaded}, not the installed package "
+            f"{installed}; a package copy on PYTHONPATH shadows the daemon"
+        )
+
+
 def verify(manifest: Manifest, state: dict[str, object], managed: bool) -> None:
     _run([SYSTEMCTL, "is-active", "--quiet", UNIT])
     _daemon_status()
@@ -267,6 +314,7 @@ def verify(manifest: Manifest, state: dict[str, object], managed: bool) -> None:
     actual_pythonpath = effective.get("PYTHONPATH", "")
     active_names = set(str(value) for value in state.get("enabled", []))
     daemon_version = _daemon_version()
+    _check_installed_package_in_use(actual_pythonpath)
 
     if managed:
         expected_paths, expected_hooks = resolve(manifest, state)
@@ -334,42 +382,60 @@ def show_list(manifest: Manifest) -> None:
         )
 
 
-def change(manifest: Manifest, name: str, enable: bool) -> None:
-    layer = manifest.by_name(name)
-    integrity = _integrity_errors(layer)
-    if enable and integrity:
-        raise LayerError(f"{name} cannot be enabled: " + "; ".join(integrity))
+def apply_set(manifest: Manifest, wanted: list[str]) -> None:
+    """Make exactly ``wanted`` the enabled layer set: one restart, one verify.
+
+    Every layer of the new set is checked before anything changes; then the
+    state and drop-in are written, the daemon restarted once, and the whole
+    configuration verified. Any failure restores the previous files and
+    restarts once more. A set equal to the current one changes nothing.
+    """
+    names = list(dict.fromkeys(wanted))
+    for name in names:
+        manifest.by_name(name)  # unknown names raise before anything else
     version = _daemon_version()
-    if enable and not _is_compatible(layer, version):
-        raise LayerError(
-            f"{name} has not been checked against daemon {version}; "
-            "rebuild and review it for that daemon before enabling it"
-        )
-    mode = _motor_mode()
-    if mode != "disabled":
-        raise LayerError(
-            f"refusing to restart the daemon while motors are {mode!r}; fold safely and disable them first"
-        )
+    for name in names:
+        layer = manifest.by_name(name)
+        integrity = _integrity_errors(layer)
+        if integrity:
+            raise LayerError(f"{name} cannot be enabled: " + "; ".join(integrity))
+        if not _is_compatible(layer, version):
+            raise LayerError(
+                f"{name} has not been checked against daemon {version}; "
+                "rebuild and review it for that daemon before enabling it"
+            )
 
     effective_before = _effective_environment().get("PYTHONPATH", "")
     state, _ = _load_state(manifest, effective_before)
-    names = [str(value) for value in state.get("enabled", [])]
-    if enable and name not in names:
-        names.append(name)
-    if not enable:
-        names = [value for value in names if value != name]
+    before = [str(value) for value in state.get("enabled", [])]
+    state = dict(state)
     state["enabled"] = [
         item.name
         for item in sorted(manifest.layers, key=lambda value: value.order)
         if item.name in names
     ]
     paths, hooks = resolve(manifest, state)
+    dropin = render_dropin(paths, hooks)
+    if (
+        state["enabled"] == before
+        and STATE_PATH.exists()
+        and DROPIN_PATH.exists()
+        and DROPIN_PATH.read_text() == dropin
+    ):
+        print(f"no change: enabled layers already {state['enabled'] or 'none'}")
+        return
+
+    mode = _motor_mode()
+    if mode != "disabled":
+        raise LayerError(
+            f"refusing to restart the daemon while motors are {mode!r}; fold safely and disable them first"
+        )
 
     old_state = STATE_PATH.read_bytes() if STATE_PATH.exists() else None
     old_dropin = DROPIN_PATH.read_bytes() if DROPIN_PATH.exists() else None
     try:
         _atomic_write(STATE_PATH, json.dumps(state, indent=2, sort_keys=True) + "\n")
-        _atomic_write(DROPIN_PATH, render_dropin(paths, hooks))
+        _atomic_write(DROPIN_PATH, dropin)
         _restart()
         verify(manifest, state, managed=True)
     except Exception as exc:
@@ -389,8 +455,28 @@ def change(manifest: Manifest, name: str, enable: bool) -> None:
             ) from exc
         raise LayerError(f"change failed and previous configuration was restored: {exc}") from exc
 
-    verb = "enabled" if enable else "disabled"
-    print(f"{name}: {verb} and verified")
+    added = [n for n in state["enabled"] if n not in before]
+    removed = [n for n in before if n not in state["enabled"]]
+    for name in added:
+        print(f"{name}: enabled and verified")
+    for name in removed:
+        print(f"{name}: disabled and verified")
+    print(f"enabled layers: {', '.join(state['enabled']) or 'none'} (one daemon restart)")
+
+
+def change(manifest: Manifest, names: str | list[str], enable: bool) -> None:
+    """Enable or disable one or several layers in a single transaction."""
+    requested = [names] if isinstance(names, str) else list(names)
+    for name in requested:
+        manifest.by_name(name)
+    effective_before = _effective_environment().get("PYTHONPATH", "")
+    state, _ = _load_state(manifest, effective_before)
+    current = [str(value) for value in state.get("enabled", [])]
+    if enable:
+        wanted = current + [n for n in requested if n not in current]
+    else:
+        wanted = [n for n in current if n not in requested]
+    apply_set(manifest, wanted)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -399,8 +485,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="show daemon and layer inventory without changing it")
     sub.add_parser("verify", help="verify the active configuration")
     for command in ("enable", "disable"):
-        child = sub.add_parser(command)
-        child.add_argument("layer")
+        child = sub.add_parser(command, help=f"{command} one or more layers (one restart)")
+        child.add_argument("layers", nargs="+")
+    exact = sub.add_parser(
+        "set", help="make exactly these layers enabled (none = all off), one restart"
+    )
+    exact.add_argument("layers", nargs="*")
     args = parser.parse_args(argv)
 
     try:
@@ -416,11 +506,10 @@ def main(argv: list[str] | None = None) -> int:
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LOCK_PATH.open("w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                change(
-                    manifest,
-                    args.layer,
-                    enable=args.command == "enable",
-                )
+                if args.command == "set":
+                    apply_set(manifest, args.layers)
+                else:
+                    change(manifest, args.layers, enable=args.command == "enable")
         return 0
     except (LayerError, KeyError, ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

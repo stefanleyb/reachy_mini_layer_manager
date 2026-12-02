@@ -62,16 +62,32 @@ switch anything on, and it does not restart the robot.
 ./manage.sh list
 ```
 
-**3. Switch a layer on.** Do this one layer at a time.
+**3. Switch layers on.** Name one layer or several; either way the daemon
+restarts once.
 
 ```bash
-./manage.sh enable body-motor-igain
+./manage.sh enable body-motor-igain face-loss-return
+```
+
+Or state the exact set you want, and everything else is switched off. With no
+names, every layer is switched off:
+
+```bash
+./manage.sh set body-motor-igain face-loss-return face-frame-sync
+./manage.sh set
 ```
 
 The robot's motors must be **disabled** first — the tool refuses otherwise,
 because changing behaviour while the motors can move is how robots get damaged.
-Enabling restarts the daemon, then checks the layer really took effect. If that
-check fails, the previous state is restored automatically.
+Each change restarts the daemon once, then checks every active layer really
+took effect. If that check fails, the previous state is restored
+automatically. Asking for the set that is already active changes nothing.
+
+Because the motors are already off (and so the robot is already folded), the
+tool asks the daemon to stop **without** its usual sleep motion before
+restarting it. Otherwise the stock daemon lifts the head and folds it again on
+every restart. If the daemon does not answer, the tool falls back to a plain
+restart, which does fold the robot.
 
 **4. Confirm everything is healthy.**
 
@@ -79,10 +95,10 @@ check fails, the previous state is restored automatically.
 ./manage.sh verify
 ```
 
-**5. Take a layer back off** whenever you want:
+**5. Take layers back off** whenever you want (again, one restart):
 
 ```bash
-./manage.sh disable body-motor-igain
+./manage.sh disable body-motor-igain face-loss-return
 ```
 
 ## If something goes wrong

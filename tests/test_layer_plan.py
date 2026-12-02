@@ -45,11 +45,13 @@ class LayerPlanTest(unittest.TestCase):
                 "/opt/reachy-mini-layers/bootstrap",
                 "/opt/reachy-mini-layers/movement-diagnostics",
                 "/opt/reachy-mini-layers/body-yaw-calibration",
-                "/home/pollen/frame_pose_sync_08d9e40ca",
+                "/opt/reachy-mini-layers/face-frame-sync",
                 "/vendor/base",
             ],
         )
-        self.assertEqual(hooks, ["expose_targets", "body_yaw_calibration"])
+        self.assertEqual(
+            hooks, ["expose_targets", "body_yaw_calibration", "face_frame_sync"]
+        )
 
     def test_disabling_diagnostics_does_not_change_permanent_layers(self) -> None:
         state = {
@@ -65,7 +67,8 @@ class LayerPlanTest(unittest.TestCase):
         self.assertNotIn("/opt/reachy-mini-layers/movement-diagnostics", paths)
         self.assertNotIn("expose_targets", hooks)
         self.assertIn("/opt/reachy-mini-layers/body-yaw-calibration", paths)
-        self.assertIn("/home/pollen/frame_pose_sync_08d9e40ca", paths)
+        self.assertIn("/opt/reachy-mini-layers/face-frame-sync", paths)
+        self.assertIn("face_frame_sync", hooks)
 
     def test_face_loss_return_is_an_independent_ordered_hook(self) -> None:
         state = {
@@ -78,7 +81,7 @@ class LayerPlanTest(unittest.TestCase):
         }
         paths, hooks = resolve(self.manifest, state)
         self.assertEqual(
-            hooks, ["body_yaw_calibration", "face_loss_return"]
+            hooks, ["body_yaw_calibration", "face_loss_return", "face_frame_sync"]
         )
         self.assertLess(
             paths.index("/opt/reachy-mini-layers/body-yaw-calibration"),
@@ -86,8 +89,18 @@ class LayerPlanTest(unittest.TestCase):
         )
         self.assertLess(
             paths.index("/opt/reachy-mini-layers/face-loss-return"),
-            paths.index("/home/pollen/frame_pose_sync_08d9e40ca"),
+            paths.index("/opt/reachy-mini-layers/face-frame-sync"),
         )
+
+    def test_resolving_the_adopted_overlay_drops_the_package_copy(self) -> None:
+        # The migration: an adopted state with the old 1.10 package overlay on
+        # PYTHONPATH resolves to the hook path only, never the old copy.
+        state = adopt(self.manifest, "/home/pollen/frame_pose_sync_08d9e40ca")
+        self.assertEqual(state["enabled"], ["face-frame-sync"])
+        paths, hooks = resolve(self.manifest, state)
+        self.assertNotIn("/home/pollen/frame_pose_sync_08d9e40ca", paths)
+        self.assertIn("/opt/reachy-mini-layers/face-frame-sync", paths)
+        self.assertEqual(hooks, ["face_frame_sync"])
 
     def test_detect_enabled_understands_canonical_and_legacy_paths(self) -> None:
         canonical = "/opt/reachy-mini-layers/movement-diagnostics"

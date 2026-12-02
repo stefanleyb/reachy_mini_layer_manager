@@ -37,7 +37,7 @@
       "order": 25,
       "hook": "body_motor_igain",
       "required_files": ["body_motor_igain.py", "verify.py"],
-      "compatible_daemon_versions": ["1.10.0"],
+      "compatible_daemon_versions": ["1.10.0", "1.15.1"],
       "sha256": {},
       "verifier": {"type": "body_motor_igain"}
     },
@@ -50,25 +50,22 @@
       "order": 30,
       "hook": "face_loss_return",
       "required_files": ["face_loss_return.py", "verify.py"],
-      "compatible_daemon_versions": ["1.10.0"],
+      "compatible_daemon_versions": ["1.10.0", "1.15.1"],
       "sha256": {},
       "verifier": {"type": "face_loss_return"}
     },
     {
       "name": "face-frame-sync",
-      "version": "test",
+      "version": "2026-12-01.1",
       "kind": "permanent correction",
-      "path": "/home/pollen/frame_pose_sync_08d9e40ca",
-      "legacy_paths": [],
+      "path": "/opt/reachy-mini-layers/face-frame-sync",
+      "legacy_paths": ["/home/pollen/frame_pose_sync_08d9e40ca"],
       "order": 90,
-      "hook": null,
-      "required_files": ["reachy_mini/media/camera_timestamps.py"],
-      "compatible_daemon_versions": ["1.10.0"],
+      "hook": "face_frame_sync",
+      "required_files": ["face_frame_sync.py", "verify.py"],
+      "compatible_daemon_versions": ["1.15.1"],
       "sha256": {},
-      "verifier": {
-        "type": "import_path",
-        "module": "reachy_mini.media.camera_timestamps"
-      }
+      "verifier": {"type": "face_frame_sync"}
     }
   ]
 }
