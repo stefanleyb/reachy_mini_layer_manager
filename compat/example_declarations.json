@@ -1,0 +1,26 @@
+{
+  "turn-towards-person": [
+    "daemon/backend/abstract.py::Backend.step_head_tracking",
+    "daemon/backend/abstract.py::Backend.update_target_head_joints_from_ik",
+    "daemon/backend/abstract.py::Backend.enable_head_tracking",
+    "motion/goto.py::GotoMove",
+    "daemon/backend/abstract.py::Backend.goto_target",
+    "daemon/backend/abstract.py::Backend.get_present_head_pose",
+    "daemon/backend/abstract.py::Backend.get_present_body_yaw",
+    "utils/interpolation.py::linear_pose_interpolation",
+    "attr:daemon/backend/abstract.py::Backend._tracking_target_pose",
+    "attr:daemon/backend/abstract.py::Backend._tracking_weight",
+    "attr:daemon/backend/abstract.py::Backend._last_face_seen"
+  ],
+  "face-frame-sync": [
+    "daemon/backend/abstract.py::Backend.step_head_tracking",
+    "daemon/backend/abstract.py::Backend.enable_head_tracking",
+    "daemon/backend/abstract.py::Backend.set_tracking_face",
+    "daemon/backend/abstract.py::Backend.clear_tracking_aim",
+    "vision/look_at.py::look_at_image_pose",
+    "vision/face_tracking.py::FaceTracker._run",
+    "vision/face_tracking.py::FaceTracker._process_detections",
+    "vision/face_tracking.py::FaceTracker.latest",
+    "media/media_server.py::GstMediaServer._build_ipc_branch"
+  ]
+}
