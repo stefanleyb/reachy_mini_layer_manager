@@ -268,6 +268,12 @@ def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> 
         )
         return
 
+    if verifier_type == "turn_towards_person":
+        _run(
+            [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
+        )
+        return
+
     if verifier_type == "body_motor_igain":
         _run(
             [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env

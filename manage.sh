@@ -39,7 +39,7 @@ deploy_manager() {
     *) echo "unexpected remote temporary path: ${remote_tmp}" >&2; exit 1 ;;
   esac
 
-  ssh_ "mkdir -p '${remote_tmp}/bootstrap' '${remote_tmp}/diagnostics' '${remote_tmp}/calibration' '${remote_tmp}/face-loss-return' '${remote_tmp}/body-motor-igain' '${remote_tmp}/face-frame-sync'"
+  ssh_ "mkdir -p '${remote_tmp}/bootstrap' '${remote_tmp}/diagnostics' '${remote_tmp}/calibration' '${remote_tmp}/face-loss-return' '${remote_tmp}/body-motor-igain' '${remote_tmp}/face-frame-sync' '${remote_tmp}/turn-towards-person'"
   scp_ "${HERE}/layerctl.py" "${HERE}/layer_plan.py" "${MANIFEST_PATH}" \
     "${HERE}/remote_entrypoint.sh" \
     "${TARGET}:${remote_tmp}/"
@@ -61,6 +61,11 @@ deploy_manager() {
   scp_ "${CATALOG_DIR}/layers/face_frame_sync/face_frame_sync.py" \
     "${CATALOG_DIR}/layers/face_frame_sync/verify.py" \
     "${TARGET}:${remote_tmp}/face-frame-sync/"
+  scp_ "${CATALOG_DIR}/layers/turn_towards_person/turn_towards_person.py" \
+    "${CATALOG_DIR}/layers/turn_towards_person/ttp_core.py" \
+    "${CATALOG_DIR}/layers/turn_towards_person/ttp_body_controller.py" \
+    "${CATALOG_DIR}/layers/turn_towards_person/verify.py" \
+    "${TARGET}:${remote_tmp}/turn-towards-person/"
 
   ssh_ "sudo install -d -m 0755 \
       /opt/reachy-mini-layer-manager \
@@ -70,6 +75,7 @@ deploy_manager() {
       /opt/reachy-mini-layers/face-loss-return \
       /opt/reachy-mini-layers/body-motor-igain \
       /opt/reachy-mini-layers/face-frame-sync \
+      /opt/reachy-mini-layers/turn-towards-person \
       /etc/reachy-mini-layer-manager; \
     sudo install -m 0755 '${remote_tmp}/layerctl.py' \
       /opt/reachy-mini-layer-manager/layerctl.py; \
@@ -89,6 +95,8 @@ deploy_manager() {
       /opt/reachy-mini-layers/body-motor-igain/; \
     sudo install -m 0644 '${remote_tmp}/face-frame-sync/'*.py \
       /opt/reachy-mini-layers/face-frame-sync/; \
+    sudo install -m 0644 '${remote_tmp}/turn-towards-person/'*.py \
+      /opt/reachy-mini-layers/turn-towards-person/; \
     sudo install -m 0755 '${remote_tmp}/remote_entrypoint.sh' \
       /usr/local/bin/reachy-layers; \
     rm -rf '${remote_tmp}'"
