@@ -128,7 +128,25 @@ with `compat/example_declarations.json`).
 - A layer is a bridge: when the change becomes a Pollen pull request and is
   released, retire the layer.
 
-### 4. Machine interface (unchanged plan)
+### 4. Layers page on the robot (owner decisions, 2026-12-05)
+
+A page served by the daemon itself (an always-on layer adding routes under
+`/api/layers/`), opened in any browser; no robot app, so the user's startup
+app is never touched (owner rejected using the startup-app slot).
+
+- For each layer: **now** (on/off, version, verified) and **after relaunch**
+  (a switch; saves the wish only).
+- "Put to sleep" first; then the button **"Relaunch to apply"**, with below:
+  "The robot will be turned off and on again. Refresh after this is done to
+  check the result." (owner's wording)
+- Behind it: the wish goes to a configuration file (no root); a small
+  root-owned helper does the full restart with motors off, verifies, and
+  falls back to the previous set on failure (Pollen's in-process restart
+  would not reload layers). The page cannot install code.
+- Build after the 2026-12-06 robot session; page and switches testable in
+  the simulator, the relaunch helper only on the robot.
+
+### 5. Machine interface (unchanged plan)
 
 `layerctl list|verify|set --json` first; then the daemon route + root-owned
 systemd path unit described below, discussed with Pollen first.
