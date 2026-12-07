@@ -81,32 +81,35 @@ deploy_manager() {
       /opt/reachy-mini-layers/face-frame-sync \
       /opt/reachy-mini-layers/turn-towards-person \
       /opt/reachy-mini-layers/camera-model \
-      /etc/reachy-mini-layer-manager; \
+      /etc/reachy-mini-layer-manager && \
     sudo install -m 0755 '${remote_tmp}/layerctl.py' \
-      /opt/reachy-mini-layer-manager/layerctl.py; \
+      /opt/reachy-mini-layer-manager/layerctl.py && \
     sudo install -m 0644 '${remote_tmp}/layer_plan.py' \
-      /opt/reachy-mini-layer-manager/layer_plan.py; \
+      /opt/reachy-mini-layer-manager/layer_plan.py && \
     sudo install -m 0644 '${remote_tmp}/layers.json' \
-      /etc/reachy-mini-layer-manager/layers.json; \
+      /etc/reachy-mini-layer-manager/layers.json && \
     sudo install -m 0644 '${remote_tmp}/bootstrap/sitecustomize.py' \
-      /opt/reachy-mini-layers/bootstrap/sitecustomize.py; \
+      /opt/reachy-mini-layers/bootstrap/sitecustomize.py && \
     sudo install -m 0644 '${remote_tmp}/diagnostics/'*.py \
-      /opt/reachy-mini-layers/movement-diagnostics/; \
+      /opt/reachy-mini-layers/movement-diagnostics/ && \
     sudo install -m 0644 '${remote_tmp}/calibration/'*.py \
-      /opt/reachy-mini-layers/body-yaw-calibration/; \
+      /opt/reachy-mini-layers/body-yaw-calibration/ && \
     sudo install -m 0644 '${remote_tmp}/face-loss-return/'*.py \
-      /opt/reachy-mini-layers/face-loss-return/; \
+      /opt/reachy-mini-layers/face-loss-return/ && \
     sudo install -m 0644 '${remote_tmp}/body-motor-igain/'*.py \
-      /opt/reachy-mini-layers/body-motor-igain/; \
+      /opt/reachy-mini-layers/body-motor-igain/ && \
     sudo install -m 0644 '${remote_tmp}/face-frame-sync/'*.py \
-      /opt/reachy-mini-layers/face-frame-sync/; \
+      /opt/reachy-mini-layers/face-frame-sync/ && \
     sudo install -m 0644 '${remote_tmp}/turn-towards-person/'*.py \
-      /opt/reachy-mini-layers/turn-towards-person/; \
+      /opt/reachy-mini-layers/turn-towards-person/ && \
     sudo install -m 0644 '${remote_tmp}/camera-model/'*.py '${remote_tmp}/camera-model/'*.json \
-      /opt/reachy-mini-layers/camera-model/; \
+      /opt/reachy-mini-layers/camera-model/ && \
     sudo install -m 0755 '${remote_tmp}/remote_entrypoint.sh' \
-      /usr/local/bin/reachy-layers; \
-    rm -rf '${remote_tmp}'"
+      /usr/local/bin/reachy-layers && \
+    rm -rf '${remote_tmp}'" || {
+    echo "INSTALL FAILED: the robot may now hold files from two releases; fix the cause and run deploy again before any enable/disable/restart" >&2
+    exit 1
+  }
 
   echo "Layer manager files installed. The daemon was not changed or restarted."
   ssh_ "sudo /usr/local/bin/reachy-layers list"
@@ -117,7 +120,7 @@ case "${ACTION}" in
     [ "$#" -eq 0 ] || { echo "deploy takes no arguments" >&2; exit 2; }
     deploy_manager
     ;;
-  list|verify|enable|disable|set)
+  list|verify|enable|disable|set|restart)
     quoted=""
     for arg in "$@"; do
       printf -v escaped '%q' "${arg}"
@@ -126,7 +129,7 @@ case "${ACTION}" in
     ssh_ "sudo /usr/local/bin/reachy-layers '${ACTION}'${quoted}"
     ;;
   *)
-    echo "usage: $0 {deploy|list|verify|enable LAYER...|disable LAYER...|set [LAYER...]}" >&2
+    echo "usage: $0 {deploy|list|verify|restart|enable LAYER...|disable LAYER...|set [LAYER...]}" >&2
     exit 2
     ;;
 esac

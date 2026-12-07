@@ -107,7 +107,7 @@ class StartupTest(unittest.TestCase):
     def test_hook_checked_for_the_installed_daemon_runs(self) -> None:
         log = self.start([INSTALLED])
         self.assertIn("PROBE APPLIED", log)
-        self.assertIn("enabled hook: probe_hook", log)
+        self.assertIn("enabled hook: probe_hook 1", log)
 
     def test_hook_not_checked_for_the_installed_daemon_is_refused(self) -> None:
         log = self.start(["0.0.1"])

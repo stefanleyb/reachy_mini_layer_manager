@@ -183,48 +183,142 @@ def _is_compatible(layer: Any, daemon_version: str) -> bool:
     return not layer.compatible_daemon_versions or daemon_version in layer.compatible_daemon_versions
 
 
-def _wait_daemon() -> None:
-    last_error = ""
+# Daemon states whose service shutdown cannot run the sleep motion: the stock
+# stop returns at once when already stopped, and passes goto_sleep=False when
+# the daemon is in error.
+_NO_MOTION_STATES = frozenset({"stopped", "error"})
+
+
+class AmbiguousStop(LayerError):
+    """The daemon could not be confirmed stopped without motion; nothing restarted."""
+
+
+def _service_active() -> bool:
+    result = subprocess.run(
+        [SYSTEMCTL, "is-active", "--quiet", UNIT], capture_output=True, timeout=30
+    )
+    return result.returncode == 0
+
+
+def _invocation_id() -> str:
+    """Identity of the current service instance (changes on every start)."""
+    return _run([SYSTEMCTL, "show", UNIT, "-p", "InvocationID", "--value"])
+
+
+def _daemon_state() -> str:
+    state = _daemon_status().get("state")
+    if not isinstance(state, str) or not state:
+        raise LayerError(f"daemon status has no state: {state!r}")
+    return state
+
+
+def _wait_daemon(previous_invocation: str) -> str:
+    """Wait for a new service instance whose daemon reports ``running``.
+
+    Returns the new instance's invocation id. An answer from the old instance,
+    or from a daemon in any other state (error included), never counts.
+    """
+    last = ""
     for _ in range(45):
         try:
-            _daemon_status()
-            return
+            invocation = _invocation_id()
+            if not invocation or invocation == previous_invocation:
+                last = "service has not started a new instance"
+            elif not _service_active():
+                last = "service is not active"
+            else:
+                state = _daemon_state()
+                if state == "running":
+                    return invocation
+                last = f"daemon state is {state!r}"
         except Exception as exc:  # daemon is expected to be temporarily absent
-            last_error = str(exc)
-            time.sleep(2)
-    raise LayerError(f"daemon did not return after restart: {last_error}")
+            last = str(exc)
+        time.sleep(2)
+    raise LayerError(f"daemon did not return to 'running' after restart: {last}")
 
 
-def _stop_without_motion() -> bool:
-    """Stop the daemon logic without its sleep motion; True if it stopped.
+def _stop_without_motion() -> None:
+    """Leave the daemon where its service shutdown cannot move the robot.
 
-    Only used while motors are disabled. The manager refuses any change unless
-    they are, which means the robot is already folded and limp, so the sleep
-    motion has nothing to do. With motors in any other state, or if the daemon
-    does not answer, the caller falls back to a plain restart, whose stock stop
-    folds the robot safely.
+    The stock 1.15.1 service stop runs ``reset_to_sleep`` (lift, then fold)
+    unless the daemon is already stopped or in error. So a service restart is
+    only allowed when one of these holds:
+
+    * the service is not running at all;
+    * the daemon already reports a no-motion state (stopped or error);
+    * motors are confirmed disabled, the motion-free stop is accepted and
+      the daemon then reports a no-motion state.
+
+    Anything else (daemon not answering while the service runs, motor mode
+    unknown or not disabled, stop refused or not confirmed) raises
+    ``AmbiguousStop``: the caller must not restart the service.
     """
+    if not _service_active():
+        return
     try:
-        if _motor_mode() != "disabled":
-            return False
+        state = _daemon_state()
+    except Exception as exc:  # noqa: BLE001
+        raise AmbiguousStop(
+            f"the service is running but the daemon does not answer ({exc})"
+        ) from exc
+    if state in _NO_MOTION_STATES:
+        return
+    try:
+        mode = _motor_mode()
+    except Exception as exc:  # noqa: BLE001
+        raise AmbiguousStop(f"motor mode cannot be read ({exc})") from exc
+    if mode != "disabled":
+        raise AmbiguousStop(f"motors are {mode!r}, not disabled")
+    try:
         with urlopen(Request(DAEMON_STOP_URL, data=b"", method="POST"), timeout=5):  # noqa: S310
             pass
-        for _ in range(40):
-            states = {str(v) for v in _find_values(_daemon_status(), "state")}
-            if "stopped" in states:
-                return True
-            time.sleep(0.5)
-    except Exception as exc:  # noqa: BLE001 - fall back to the plain restart
-        print(f"note: daemon not stopped without motion ({exc}); plain restart",
-              file=sys.stderr)
-    return False
+    except Exception as exc:  # noqa: BLE001
+        raise AmbiguousStop(f"the motion-free stop was refused ({exc})") from exc
+    last = state
+    for _ in range(40):
+        try:
+            last = _daemon_state()
+        except Exception as exc:  # noqa: BLE001
+            last = f"unreadable ({exc})"
+        else:
+            if last in _NO_MOTION_STATES:
+                return
+        time.sleep(0.5)
+    raise AmbiguousStop(f"the daemon did not report stopped (last state: {last})")
 
 
-def _restart() -> None:
+def _restart() -> str:
+    """Restart the service without motion; return the new invocation id.
+
+    Raises ``AmbiguousStop`` before touching the service if the motion-free
+    stop cannot be confirmed.
+    """
     _run([SYSTEMCTL, "daemon-reload"])
     _stop_without_motion()
+    previous = _invocation_id()
     _run([SYSTEMCTL, "restart", UNIT])
-    _wait_daemon()
+    return _wait_daemon(previous)
+
+
+TURN_STATUS_URL = os.environ.get(
+    "REACHY_TURN_STATUS_URL",
+    "http://127.0.0.1:8000/api/layers/turn-towards-person/status",
+)
+
+
+def _verify_turn_status(layer: Any) -> None:
+    """The live daemon must serve the turn layer's status at the catalog version."""
+    try:
+        with urlopen(TURN_STATUS_URL, timeout=4) as response:  # noqa: S310 - fixed local URL
+            status = json.load(response)
+    except Exception as exc:  # noqa: BLE001
+        raise LayerError(f"{layer.name}: live status route does not answer ({exc})") from exc
+    versions = {str(value) for value in _find_values(status, "version")}
+    if versions != {str(layer.version)}:
+        raise LayerError(
+            f"{layer.name}: live daemon reports version {sorted(versions) or 'none'}, "
+            f"catalog has {layer.version}"
+        )
 
 
 def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> None:
@@ -272,6 +366,7 @@ def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> 
         _run(
             [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
         )
+        _verify_turn_status(layer)
         return
 
     if verifier_type == "camera_model":
@@ -319,9 +414,63 @@ def _check_installed_package_in_use(effective_pythonpath: str) -> None:
         )
 
 
+_HOOK_LINE = "[reachy-layers] "
+
+
+def _journal_lines(invocation: str) -> list[str]:
+    output = _run(
+        ["journalctl", f"_SYSTEMD_INVOCATION_ID={invocation}", "-o", "cat", "--no-pager"]
+    )
+    return output.splitlines()
+
+
+def _verify_live_hooks(manifest: Manifest, expected_hooks: list[str], invocation: str) -> None:
+    """Check from the running daemon's own journal which hooks it applied.
+
+    The bootstrap prints one line per hook as the daemon process starts.
+    Exactly the expected hooks must be reported enabled, each with the
+    catalog version, and none refused or failed. The journal can lag a
+    little behind the process, so missing lines are retried briefly.
+    """
+    versions = {layer.hook: layer.version for layer in manifest.layers if layer.hook}
+    expected = {hook: versions.get(hook, "?") for hook in expected_hooks}
+    problem = ""
+    for _ in range(10):
+        enabled: dict[str, str] = {}
+        problems: list[str] = []
+        for line in _journal_lines(invocation):
+            index = line.find(_HOOK_LINE)
+            if index < 0:
+                continue
+            message = line[index + len(_HOOK_LINE):]
+            if message.startswith("enabled hook: "):
+                parts = message[len("enabled hook: "):].split()
+                if parts:
+                    enabled[parts[0]] = parts[1] if len(parts) > 1 else "?"
+            elif message.startswith(("REFUSED hook", "failed hook")):
+                problems.append(message)
+        if problems:
+            raise LayerError("the running daemon reports: " + "; ".join(problems))
+        if enabled == expected:
+            return
+        problem = (
+            f"the running daemon applied {enabled or 'no hooks'}, "
+            f"expected {expected or 'no hooks'}"
+        )
+        if set(enabled) - set(expected):
+            break  # an extra hook will not disappear by waiting
+        time.sleep(1)
+    raise LayerError(problem)
+
+
 def verify(manifest: Manifest, state: dict[str, object], managed: bool) -> None:
     _run([SYSTEMCTL, "is-active", "--quiet", UNIT])
-    _daemon_status()
+    invocation = _invocation_id()
+    if not invocation:
+        raise LayerError("the daemon service has no running instance")
+    state_now = _daemon_state()
+    if state_now != "running":
+        raise LayerError(f"daemon state is {state_now!r}, not 'running'")
     effective = _effective_environment()
     actual_pythonpath = effective.get("PYTHONPATH", "")
     active_names = set(str(value) for value in state.get("enabled", []))
@@ -359,6 +508,15 @@ def verify(manifest: Manifest, state: dict[str, object], managed: bool) -> None:
             raise LayerError(f"{name}: active path is missing")
         _verify_layer(layer, actual_pythonpath, manifest)
 
+    live_hooks = [
+        hook
+        for hook in effective.get("REACHY_LOCAL_LAYER_HOOKS", "").split(",")
+        if hook
+    ]
+    _verify_live_hooks(manifest, live_hooks, invocation)
+    if invocation != _invocation_id():
+        raise LayerError("the daemon restarted during verification")
+
 
 def show_list(manifest: Manifest) -> None:
     effective = _effective_environment().get("PYTHONPATH", "")
@@ -394,13 +552,56 @@ def show_list(manifest: Manifest) -> None:
         )
 
 
+def _restore_files(old_state: bytes | None, old_dropin: bytes | None) -> None:
+    if old_state is None:
+        STATE_PATH.unlink(missing_ok=True)
+    else:
+        _atomic_write(STATE_PATH, old_state.decode())
+    if old_dropin is None:
+        DROPIN_PATH.unlink(missing_ok=True)
+    else:
+        _atomic_write(DROPIN_PATH, old_dropin.decode())
+
+
+def _recover(manifest: Manifest, cause: Exception) -> LayerError:
+    """Bring the daemon back on the restored files; say exactly how far it got."""
+    try:
+        _restart()
+    except AmbiguousStop as stop_exc:
+        return LayerError(
+            f"change failed ({cause}); previous files restored, but the daemon was NOT "
+            f"restarted because it could not be stopped without motion ({stop_exc}). "
+            "It may still run the failed configuration: fold the robot, disable the "
+            "motors and run 'reachy-layers verify'"
+        )
+    except Exception as restart_exc:  # noqa: BLE001
+        return LayerError(
+            f"change failed ({cause}); previous files restored but the daemon did not "
+            f"come back: {restart_exc}"
+        )
+    try:
+        effective = _effective_environment().get("PYTHONPATH", "")
+        restored, managed = _load_state(manifest, effective)
+        verify(manifest, restored, managed)
+    except Exception as verify_exc:  # noqa: BLE001
+        return LayerError(
+            f"change failed ({cause}); previous files restored and the daemon restarted, "
+            f"but the restored configuration did not verify: {verify_exc}"
+        )
+    return LayerError(
+        f"change failed and the previous configuration was restored and verified: {cause}"
+    )
+
+
 def apply_set(manifest: Manifest, wanted: list[str]) -> None:
     """Make exactly ``wanted`` the enabled layer set: one restart, one verify.
 
     Every layer of the new set is checked before anything changes; then the
     state and drop-in are written, the daemon restarted once, and the whole
-    configuration verified. Any failure restores the previous files and
-    restarts once more. A set equal to the current one changes nothing.
+    configuration verified against the running daemon. Any failure restores
+    the previous files. The daemon is restarted again only if it had already
+    been restarted, and never unless it can be stopped without motion. A set
+    equal to the current one changes nothing and is verified as it runs.
     """
     names = list(dict.fromkeys(wanted))
     for name in names:
@@ -434,7 +635,8 @@ def apply_set(manifest: Manifest, wanted: list[str]) -> None:
         and DROPIN_PATH.exists()
         and DROPIN_PATH.read_text() == dropin
     ):
-        print(f"no change: enabled layers already {state['enabled'] or 'none'}")
+        verify(manifest, state, managed=True)
+        print(f"no change: enabled layers already {state['enabled'] or 'none'} (verified)")
         return
 
     mode = _motor_mode()
@@ -451,21 +653,20 @@ def apply_set(manifest: Manifest, wanted: list[str]) -> None:
         _restart()
         verify(manifest, state, managed=True)
     except Exception as exc:
-        if old_state is None:
-            STATE_PATH.unlink(missing_ok=True)
-        else:
-            _atomic_write(STATE_PATH, old_state.decode())
-        if old_dropin is None:
-            DROPIN_PATH.unlink(missing_ok=True)
-        else:
-            _atomic_write(DROPIN_PATH, old_dropin.decode())
-        try:
-            _restart()
-        except Exception as rollback_exc:
+        _restore_files(old_state, old_dropin)
+        if isinstance(exc, AmbiguousStop):
+            # _restart refuses before the service is touched: the daemon still
+            # runs the previous configuration, which the restored files match.
+            try:
+                _run([SYSTEMCTL, "daemon-reload"])
+            except Exception:  # noqa: BLE001 - files are restored either way
+                pass
             raise LayerError(
-                f"change failed ({exc}); rollback files restored but daemon recovery also failed: {rollback_exc}"
+                "change not applied: the daemon was not restarted because it could "
+                f"not be stopped without motion ({exc}); previous files restored, "
+                "daemon untouched"
             ) from exc
-        raise LayerError(f"change failed and previous configuration was restored: {exc}") from exc
+        raise _recover(manifest, exc) from exc
 
     added = [n for n in state["enabled"] if n not in before]
     removed = [n for n in before if n not in state["enabled"]]
@@ -474,6 +675,27 @@ def apply_set(manifest: Manifest, wanted: list[str]) -> None:
     for name in removed:
         print(f"{name}: disabled and verified")
     print(f"enabled layers: {', '.join(state['enabled']) or 'none'} (one daemon restart)")
+
+
+def restart_and_verify(manifest: Manifest) -> None:
+    """Restart the daemon on its current layers, without motion, then verify.
+
+    Needed once after deploying a new bootstrap: the running daemon's journal
+    still has the previous bootstrap's lines until it restarts.
+    """
+    mode = _motor_mode()
+    if mode != "disabled":
+        raise LayerError(
+            f"refusing to restart the daemon while motors are {mode!r}; fold safely and disable them first"
+        )
+    try:
+        _restart()
+    except AmbiguousStop as exc:
+        raise LayerError(f"daemon not restarted: {exc}") from exc
+    effective = _effective_environment().get("PYTHONPATH", "")
+    state, managed = _load_state(manifest, effective)
+    verify(manifest, state, managed)
+    print(f"daemon restarted without motion; enabled layers verified: {', '.join(map(str, state.get('enabled', []))) or 'none'}")
 
 
 def change(manifest: Manifest, names: str | list[str], enable: bool) -> None:
@@ -503,6 +725,10 @@ def main(argv: list[str] | None = None) -> int:
         "set", help="make exactly these layers enabled (none = all off), one restart"
     )
     exact.add_argument("layers", nargs="*")
+    sub.add_parser(
+        "restart",
+        help="restart the daemon without motion (motors disabled) and verify; no layer change",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -520,6 +746,8 @@ def main(argv: list[str] | None = None) -> int:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if args.command == "set":
                     apply_set(manifest, args.layers)
+                elif args.command == "restart":
+                    restart_and_verify(manifest)
                 else:
                     change(manifest, args.layers, enable=args.command == "enable")
         return 0

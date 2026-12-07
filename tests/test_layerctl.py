@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import sys
@@ -71,12 +72,41 @@ class ChangeTransactionTest(unittest.TestCase):
         previous_dropin = "previous drop-in\n"
         self.state.write_text(previous_state)
         self.dropin.write_text(previous_dropin)
-        with mock.patch.object(C, "verify", side_effect=C.LayerError("bad live state")):
-            with self.assertRaisesRegex(C.LayerError, "previous configuration was restored"):
+        with mock.patch.object(C, "verify", side_effect=[C.LayerError("bad live state"), None]):
+            with self.assertRaisesRegex(C.LayerError, "previous configuration was restored and verified"):
                 C.change(self.manifest, "face-frame-sync", enable=True)
         self.assertEqual(self.state.read_text(), previous_state)
         self.assertEqual(self.dropin.read_text(), previous_dropin)
         self.assertEqual(C._restart.call_count, 2)
+
+    def test_unconfirmed_stop_restores_files_and_never_restarts(self) -> None:
+        previous_state = '{"schema": 1, "enabled": [], "base_pythonpath": []}\n'
+        self.state.write_text(previous_state)
+        self.dropin.write_text("previous drop-in\n")
+        C._restart.side_effect = C.AmbiguousStop("motors are 'enabled', not disabled")
+        with mock.patch.object(C, "verify") as verify, \
+                mock.patch.object(C, "_run") as run:
+            with self.assertRaisesRegex(C.LayerError, "daemon untouched"):
+                C.change(self.manifest, "face-frame-sync", enable=True)
+        self.assertEqual(self.state.read_text(), previous_state)
+        self.assertEqual(self.dropin.read_text(), "previous drop-in\n")
+        self.assertEqual(C._restart.call_count, 1)
+        verify.assert_not_called()
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["daemon-reload"])
+
+    def test_rollback_with_an_unconfirmed_stop_says_the_daemon_was_not_restarted(self) -> None:
+        C._restart.side_effect = [None, C.AmbiguousStop("daemon does not answer")]
+        with mock.patch.object(C, "verify", side_effect=C.LayerError("hook refused")):
+            with self.assertRaisesRegex(C.LayerError, "NOT restarted.*does not answer"):
+                C.change(self.manifest, "face-frame-sync", enable=True)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.dropin.exists())
+        self.assertEqual(C._restart.call_count, 2)
+
+    def test_rollback_that_does_not_verify_is_reported_as_such(self) -> None:
+        with mock.patch.object(C, "verify", side_effect=C.LayerError("bad")):
+            with self.assertRaisesRegex(C.LayerError, "restored configuration did not verify"):
+                C.change(self.manifest, "face-frame-sync", enable=True)
 
     def test_enabled_motors_refuse_before_any_file_change(self) -> None:
         C._motor_mode.return_value = "enabled"
@@ -158,12 +188,13 @@ class ChangeTransactionTest(unittest.TestCase):
         self.assertEqual(C._restart.call_count, 2)
         self.assertEqual(json.loads(self.state.read_text())["enabled"], ["face-loss-return"])
 
-    def test_unchanged_set_does_not_restart(self) -> None:
-        with mock.patch.object(C, "verify"):
+    def test_unchanged_set_does_not_restart_but_verifies(self) -> None:
+        with mock.patch.object(C, "verify") as verify:
             C.apply_set(self.manifest, ["face-loss-return"])
             C._motor_mode.return_value = "enabled"  # not even consulted
             C.apply_set(self.manifest, ["face-loss-return"])
         self.assertEqual(C._restart.call_count, 1)
+        self.assertEqual(verify.call_count, 2)
 
     def test_empty_set_disables_everything(self) -> None:
         with mock.patch.object(C, "verify"):
@@ -186,37 +217,206 @@ class ChangeTransactionTest(unittest.TestCase):
 
 
 class RestartWithoutMotionTest(unittest.TestCase):
-    """The stock daemon folds the robot on every stop; skip that when limp."""
+    """The stock daemon folds the robot on a service stop: never risk that."""
 
-    def test_restart_stops_the_daemon_without_motion_first(self) -> None:
+    def setUp(self) -> None:
+        self.patches = [
+            mock.patch.object(C, "_service_active", return_value=True),
+            mock.patch.object(C, "_motor_mode", return_value="disabled"),
+            mock.patch.object(C, "urlopen"),
+            mock.patch.object(C.time, "sleep"),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in reversed(self.patches):
+            patch.stop()
+
+    def _states(self, *states):
+        values = iter(states)
+
+        def next_state():
+            value = next(values)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        return mock.patch.object(C, "_daemon_state", side_effect=next_state)
+
+    def test_restart_happens_only_after_the_motion_free_stop(self) -> None:
         calls = []
         with mock.patch.object(C, "_stop_without_motion", side_effect=lambda: calls.append("stop")), \
                 mock.patch.object(C, "_run", side_effect=lambda argv, **_: calls.append(argv[-1])), \
-                mock.patch.object(C, "_wait_daemon"):
-            C._restart()
+                mock.patch.object(C, "_invocation_id", return_value="old"), \
+                mock.patch.object(C, "_wait_daemon", return_value="new") as wait:
+            self.assertEqual(C._restart(), "new")
         self.assertEqual(calls, ["daemon-reload", "stop", C.UNIT])
+        wait.assert_called_once_with("old")
+
+    def test_unconfirmed_stop_never_reaches_systemctl_restart(self) -> None:
+        calls = []
+        with mock.patch.object(C, "_stop_without_motion", side_effect=C.AmbiguousStop("x")), \
+                mock.patch.object(C, "_run", side_effect=lambda argv, **_: calls.append(argv)):
+            with self.assertRaises(C.AmbiguousStop):
+                C._restart()
+        self.assertEqual(calls, [[C.SYSTEMCTL, "daemon-reload"]])
 
     def test_posts_the_stop_and_waits_for_stopped(self) -> None:
-        statuses = iter([{"state": "running"}, {"state": "stopped"}])
-        with mock.patch.object(C, "_motor_mode", return_value="disabled"), \
-                mock.patch.object(C, "urlopen") as post, \
-                mock.patch.object(C, "_daemon_status", side_effect=lambda: next(statuses)), \
-                mock.patch.object(C.time, "sleep"):
-            self.assertTrue(C._stop_without_motion())
-        request = post.call_args.args[0]
+        with self._states("running", "running", "stopped"):
+            C._stop_without_motion()
+        request = C.urlopen.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertTrue(request.full_url.endswith("/api/daemon/stop?goto_sleep=false"))
 
-    def test_motors_not_disabled_keep_the_stock_folding_stop(self) -> None:
-        with mock.patch.object(C, "_motor_mode", return_value="enabled"), \
-                mock.patch.object(C, "urlopen") as post:
-            self.assertFalse(C._stop_without_motion())
-        post.assert_not_called()
+    def test_inactive_service_needs_no_stop(self) -> None:
+        C._service_active.return_value = False
+        C._stop_without_motion()
+        C.urlopen.assert_not_called()
 
-    def test_unreachable_daemon_falls_back_to_plain_restart(self) -> None:
+    def test_already_stopped_or_error_daemon_needs_no_stop(self) -> None:
+        for state in ("stopped", "error"):
+            with self._states(state):
+                C._stop_without_motion()
+        C.urlopen.assert_not_called()
+
+    def test_silent_daemon_on_a_running_service_is_ambiguous(self) -> None:
+        with self._states(OSError("refused")):
+            with self.assertRaisesRegex(C.AmbiguousStop, "does not answer"):
+                C._stop_without_motion()
+        C.urlopen.assert_not_called()
+
+    def test_motors_not_disabled_are_ambiguous(self) -> None:
+        C._motor_mode.return_value = "enabled"
+        with self._states("running"):
+            with self.assertRaisesRegex(C.AmbiguousStop, "not disabled"):
+                C._stop_without_motion()
+        C.urlopen.assert_not_called()
+
+    def test_unreadable_motor_mode_is_ambiguous(self) -> None:
+        C._motor_mode.side_effect = C.LayerError("field missing")
+        with self._states("running"):
+            with self.assertRaisesRegex(C.AmbiguousStop, "cannot be read"):
+                C._stop_without_motion()
+        C.urlopen.assert_not_called()
+
+    def test_refused_stop_is_ambiguous(self) -> None:
+        C.urlopen.side_effect = OSError("500")
+        with self._states("running"):
+            with self.assertRaisesRegex(C.AmbiguousStop, "refused"):
+                C._stop_without_motion()
+
+    def test_stop_never_confirmed_is_ambiguous(self) -> None:
+        with self._states(*(["running"] + ["stopping"] * 40)):
+            with self.assertRaisesRegex(C.AmbiguousStop, "did not report stopped"):
+                C._stop_without_motion()
+
+
+class RestartCommandTest(unittest.TestCase):
+    def test_restart_refuses_with_motors_on_and_reports_an_unconfirmed_stop(self) -> None:
+        manifest = Manifest.load(FIXTURE_MANIFEST)
+        with mock.patch.object(C, "_motor_mode", return_value="enabled"), \
+                mock.patch.object(C, "_restart") as restart:
+            with self.assertRaisesRegex(C.LayerError, "motors are 'enabled'"):
+                C.restart_and_verify(manifest)
+        restart.assert_not_called()
         with mock.patch.object(C, "_motor_mode", return_value="disabled"), \
-                mock.patch.object(C, "urlopen", side_effect=OSError("refused")):
-            self.assertFalse(C._stop_without_motion())
+                mock.patch.object(C, "_restart", side_effect=C.AmbiguousStop("no answer")), \
+                mock.patch.object(C, "verify") as verify:
+            with self.assertRaisesRegex(C.LayerError, "not restarted: no answer"):
+                C.restart_and_verify(manifest)
+        verify.assert_not_called()
+
+
+class WaitDaemonTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sleep = mock.patch.object(C.time, "sleep")
+        self.sleep.start()
+
+    def tearDown(self) -> None:
+        self.sleep.stop()
+
+    def test_old_instance_answering_does_not_count(self) -> None:
+        with mock.patch.object(C, "_invocation_id", side_effect=["old", "old", "new"]), \
+                mock.patch.object(C, "_service_active", return_value=True), \
+                mock.patch.object(C, "_daemon_state", return_value="running") as state:
+            self.assertEqual(C._wait_daemon("old"), "new")
+        self.assertEqual(state.call_count, 1)
+
+    def test_error_state_is_not_success(self) -> None:
+        with mock.patch.object(C, "_invocation_id", return_value="new"), \
+                mock.patch.object(C, "_service_active", return_value=True), \
+                mock.patch.object(C, "_daemon_state", return_value="error"):
+            with self.assertRaisesRegex(C.LayerError, "'error'"):
+                C._wait_daemon("old")
+
+
+class LiveHookTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.manifest = Manifest.load(FIXTURE_MANIFEST)
+        self.sleep = mock.patch.object(C.time, "sleep")
+        self.sleep.start()
+
+    def tearDown(self) -> None:
+        self.sleep.stop()
+
+    def _journal(self, *lines):
+        return mock.patch.object(C, "_journal_lines", return_value=list(lines))
+
+    def test_expected_hooks_with_catalog_versions_pass(self) -> None:
+        with self._journal("noise", "[reachy-layers] enabled hook: face_frame_sync 2026-12-01.1"):
+            C._verify_live_hooks(self.manifest, ["face_frame_sync"], "id")
+
+    def test_missing_hook_fails(self) -> None:
+        with self._journal("[reachy-layers] enabled hook: face_frame_sync 2026-12-01.1"):
+            with self.assertRaisesRegex(C.LayerError, "expected"):
+                C._verify_live_hooks(self.manifest, ["face_frame_sync", "face_loss_return"], "id")
+
+    def test_wrong_version_fails(self) -> None:
+        with self._journal("[reachy-layers] enabled hook: face_frame_sync 2020-01-01.1"):
+            with self.assertRaises(C.LayerError):
+                C._verify_live_hooks(self.manifest, ["face_frame_sync"], "id")
+
+    def test_refused_or_failed_hook_fails_at_once(self) -> None:
+        for line in ("[reachy-layers] REFUSED hook x: no", "[reachy-layers] failed hook x: boom"):
+            with self._journal(line):
+                with self.assertRaisesRegex(C.LayerError, "running daemon reports"):
+                    C._verify_live_hooks(self.manifest, [], "id")
+
+    def test_extra_hook_fails(self) -> None:
+        with self._journal("[reachy-layers] enabled hook: face_frame_sync 2026-12-01.1"):
+            with self.assertRaises(C.LayerError):
+                C._verify_live_hooks(self.manifest, [], "id")
+
+    def test_verify_requires_a_running_daemon(self) -> None:
+        with mock.patch.object(C, "_run"), \
+                mock.patch.object(C, "_invocation_id", return_value="id"), \
+                mock.patch.object(C, "_daemon_state", return_value="error"):
+            with self.assertRaisesRegex(C.LayerError, "not 'running'"):
+                C.verify(self.manifest, {"enabled": []}, managed=False)
+
+
+class TurnStatusTest(unittest.TestCase):
+    def _status(self, body):
+        response = mock.MagicMock()
+        response.__enter__.return_value = io.BytesIO(json.dumps(body).encode())
+        return mock.patch.object(C, "urlopen", return_value=response)
+
+    def test_matching_version_passes(self) -> None:
+        layer = mock.Mock(version="2026-12-05.1")
+        layer.name = "turn-towards-person"
+        with self._status({"version": "2026-12-05.1"}):
+            C._verify_turn_status(layer)
+
+    def test_other_version_or_no_answer_fails(self) -> None:
+        layer = mock.Mock(version="2026-12-05.1")
+        layer.name = "turn-towards-person"
+        with self._status({"version": "old"}):
+            with self.assertRaisesRegex(C.LayerError, "reports version"):
+                C._verify_turn_status(layer)
+        with mock.patch.object(C, "urlopen", side_effect=OSError("404")):
+            with self.assertRaisesRegex(C.LayerError, "does not answer"):
+                C._verify_turn_status(layer)
 
 
 class InstalledPackageCheckTest(unittest.TestCase):

@@ -88,7 +88,13 @@ def run() -> None:
     hooks = [name for name in os.environ.get("REACHY_LOCAL_LAYER_HOOKS", "").split(",") if name]
     if not hooks:
         return
-    allowed, refused = decide(hooks, *_facts())
+    facts = _facts()
+    allowed, refused = decide(hooks, *facts)
+    versions = {
+        layer.get("hook"): str(layer.get("version"))
+        for layer in (facts[0] or {}).get("layers", [])
+        if layer.get("hook")
+    }
     for hook, reason in refused.items():
         print(f"{PREFIX} REFUSED hook {hook}: {reason}", file=sys.stderr)
     for name in allowed:
@@ -98,7 +104,9 @@ def run() -> None:
             if not callable(apply):
                 raise TypeError(f"{name}.apply is not callable")
             apply()
-            print(f"{PREFIX} enabled hook: {name}", file=sys.stderr)
+            # The manager's verify reads this line from the live daemon's
+            # journal: keep the format "enabled hook: <hook> <layer version>".
+            print(f"{PREFIX} enabled hook: {name} {versions.get(name, '?')}", file=sys.stderr)
         except Exception as exc:  # verification catches this after daemon startup
             print(f"{PREFIX} failed hook {name}: {exc}", file=sys.stderr)
 

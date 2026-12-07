@@ -86,8 +86,14 @@ automatically. Asking for the set that is already active changes nothing.
 Because the motors are already off (and so the robot is already folded), the
 tool asks the daemon to stop **without** its usual sleep motion before
 restarting it. Otherwise the stock daemon lifts the head and folds it again on
-every restart. If the daemon does not answer, the tool falls back to a plain
-restart, which does fold the robot.
+every restart. If that quiet stop cannot be confirmed (the daemon does not
+answer, the motor state is unknown, or the daemon never reports it has
+stopped), the tool **does not restart at all**: it puts the previous files
+back, leaves the daemon as it was and says so.
+
+After a restart the tool waits for the *new* daemon to report it is running,
+then reads that daemon's own startup messages to check which layers it
+really loaded, and at which version.
 
 **4. Confirm everything is healthy.**
 
@@ -106,8 +112,18 @@ restart, which does fold the robot.
 - **"layer catalog not found"** — the catalog repository isn't beside this one.
   Clone it as a sibling, or set `REACHY_LAYER_CATALOG_DIR`.
 - **A layer refuses to enable** — check the motors are disabled.
-- **Verification failed** — the previous state has already been restored. The
-  robot is back where it was; nothing is half-applied.
+- **Verification failed** — the previous state has been restored, the daemon
+  restarted on it and checked again. The message says "restored and
+  verified" when that worked; any other wording says exactly which step did
+  not, and what to do.
+- **"daemon untouched" / "NOT restarted"** — the daemon could not be stopped
+  without motion, so the tool refused to restart it. Fold the robot, disable
+  the motors and try again, or run `./manage.sh verify` to see where it is.
+- **Just deployed a new version of this tool** — run `./manage.sh restart`
+  once (motors disabled). It restarts the daemon without motion on its
+  current layers and verifies them; until then `verify` can report the
+  layers' version as `?`, because the running daemon was started by the
+  previous bootstrap.
 - **Deploying didn't change the robot's behaviour** — that is intentional.
   `deploy` only installs files. Use `enable` to activate a layer.
 

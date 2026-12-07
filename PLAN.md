@@ -17,6 +17,34 @@ independent of any specific layer implementation.
   restart. Still to do: machine-readable output before building a visual
   operator control surface.
 
+## Restart and verify safety (2026-12-07 review, done offline, not yet on the robot)
+
+From `TECHNICAL_REVIEW_2026-12-07.md` (P1 restart, P1 live verify, P2 deploy):
+
+- No service restart unless the daemon is confirmed in a no-motion state: service
+  not running, daemon already `stopped`/`error` (the stock stop then skips the
+  sleep motion), or motors confirmed disabled + `goto_sleep=false` stop accepted
+  + `stopped`/`error` reported. Otherwise `AmbiguousStop`: nothing restarted.
+- A failed change restores the files; it restarts again only if the first
+  restart happened, and only through the same gate. Messages distinguish
+  "daemon untouched", "NOT restarted", "did not come back", "did not verify"
+  and "restored and verified".
+- Success needs a *new* service instance (systemd `InvocationID`) whose daemon
+  reports `running`; `error` no longer counts.
+- `verify` now reads the live daemon's journal for that instance: exactly the
+  expected hooks, each at its catalog version (the bootstrap now prints
+  `enabled hook: <hook> <version>`), none refused or failed. The per-layer
+  verifier scripts still run as an extra check. `turn-towards-person` is also
+  checked through its live `/status` route. The unchanged-set shortcut verifies.
+- New `restart` command (motion-free restart + verify, no change); needed once
+  after deploying, because the running daemon's journal has the old lines.
+- Deploy: the remote install chain stops at the first failure and says so.
+  Still open: stage a versioned tree and switch it in one step, and take the
+  same lock as layer changes.
+- Still open: P3 triage ambiguity (keep advisory).
+- Robot check to do: deploy, `restart`, `verify`, then one `set` of the same
+  layers + one real change; and one deliberate refusal (motors enabled).
+
 ## Startup gate (2026-12-01, deployed 2026-12-02)
 
 - `bootstrap/sitecustomize.py` now refuses, before importing it, any hook
