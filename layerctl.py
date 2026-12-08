@@ -300,16 +300,20 @@ def _restart() -> str:
     return _wait_daemon(previous)
 
 
-TURN_STATUS_URL = os.environ.get(
-    "REACHY_TURN_STATUS_URL",
-    "http://127.0.0.1:8000/api/layers/turn-towards-person/status",
+FACE_TRACKING_TUNING_STATUS_URL = os.environ.get(
+    "REACHY_FACE_TRACKING_TUNING_STATUS_URL",
+    "http://127.0.0.1:8000/api/layers/face-tracking-tuning/status",
+)
+BODY_CATCH_UP_STATUS_URL = os.environ.get(
+    "REACHY_BODY_CATCH_UP_STATUS_URL",
+    "http://127.0.0.1:8000/api/layers/body-catch-up/status",
 )
 
 
-def _verify_turn_status(layer: Any) -> None:
-    """The live daemon must serve the turn layer's status at the catalog version."""
+def _verify_live_status(layer: Any, url: str) -> None:
+    """The live daemon must serve the layer's status at the catalog version."""
     try:
-        with urlopen(TURN_STATUS_URL, timeout=4) as response:  # noqa: S310 - fixed local URL
+        with urlopen(url, timeout=4) as response:  # noqa: S310 - fixed local URL
             status = json.load(response)
     except Exception as exc:  # noqa: BLE001
         raise LayerError(f"{layer.name}: live status route does not answer ({exc})") from exc
@@ -362,11 +366,18 @@ def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> 
         )
         return
 
-    if verifier_type == "turn_towards_person":
+    if verifier_type == "face_tracking_tuning":
         _run(
             [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
         )
-        _verify_turn_status(layer)
+        _verify_live_status(layer, FACE_TRACKING_TUNING_STATUS_URL)
+        return
+
+    if verifier_type == "body_catch_up":
+        _run(
+            [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
+        )
+        _verify_live_status(layer, BODY_CATCH_UP_STATUS_URL)
         return
 
     if verifier_type == "camera_model":
@@ -606,6 +617,14 @@ def apply_set(manifest: Manifest, wanted: list[str]) -> None:
     names = list(dict.fromkeys(wanted))
     for name in names:
         manifest.by_name(name)  # unknown names raise before anything else
+    missing = manifest.missing_requirements(names)
+    if missing:
+        raise LayerError(
+            "; ".join(
+                f"{name} requires {', '.join(absent)} in the same set"
+                for name, absent in missing.items()
+            )
+        )
     version = _daemon_version()
     for name in names:
         layer = manifest.by_name(name)
