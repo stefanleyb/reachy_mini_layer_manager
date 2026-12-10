@@ -308,6 +308,10 @@ BODY_CATCH_UP_STATUS_URL = os.environ.get(
     "REACHY_BODY_CATCH_UP_STATUS_URL",
     "http://127.0.0.1:8000/api/layers/body-catch-up/status",
 )
+HEAD_ENVELOPE_STATUS_URL = os.environ.get(
+    "REACHY_HEAD_ENVELOPE_STATUS_URL",
+    "http://127.0.0.1:8000/api/layers/head-envelope/status",
+)
 
 
 def _verify_live_status(layer: Any, url: str) -> None:
@@ -384,6 +388,13 @@ def _verify_layer(layer: Any, effective_pythonpath: str, manifest: Manifest) -> 
         _run(
             [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
         )
+        return
+
+    if verifier_type == "head_envelope":
+        _run(
+            [DAEMON_PYTHON, str(Path(active_path) / "verify.py")], env=env
+        )
+        _verify_live_status(layer, HEAD_ENVELOPE_STATUS_URL)
         return
 
     if verifier_type == "body_motor_igain":
