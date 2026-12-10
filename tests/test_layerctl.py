@@ -38,6 +38,7 @@ class ChangeTransactionTest(unittest.TestCase):
                 file.touch()
         manifest_path = self.root / "layers.json"
         manifest_path.write_text(json.dumps(raw))
+        self.manifest_path = manifest_path
         self.manifest = Manifest.load(manifest_path)
         self.patches = [
             mock.patch.object(C, "STATE_PATH", self.state),
@@ -209,6 +210,33 @@ class ChangeTransactionTest(unittest.TestCase):
             C.apply_set(self.manifest, ["face-loss-return", "face-frame-sync"])
         self.assertFalse(self.state.exists())
         C._restart.assert_not_called()
+
+    def test_a_layer_without_its_required_layers_is_refused_before_any_change(self) -> None:
+        raw = json.loads(Path(self.manifest_path).read_text())
+        for layer in raw["layers"]:
+            if layer["name"] == "face-frame-sync":
+                layer["requires"] = ["body-motor-igain", "face-loss-return"]
+        Path(self.manifest_path).write_text(json.dumps(raw))
+        manifest = Manifest.load(Path(self.manifest_path))
+        with self.assertRaisesRegex(C.LayerError, "face-frame-sync requires face-loss-return"):
+            C.apply_set(manifest, ["body-motor-igain", "face-frame-sync"])
+        self.assertFalse(self.state.exists())
+        C._restart.assert_not_called()
+        with mock.patch.object(C, "verify"):
+            C.apply_set(manifest, ["body-motor-igain", "face-loss-return", "face-frame-sync"])
+        C._restart.assert_called_once()
+
+    def test_disabling_a_required_layer_alone_is_refused(self) -> None:
+        raw = json.loads(Path(self.manifest_path).read_text())
+        for layer in raw["layers"]:
+            if layer["name"] == "face-frame-sync":
+                layer["requires"] = ["face-loss-return"]
+        Path(self.manifest_path).write_text(json.dumps(raw))
+        manifest = Manifest.load(Path(self.manifest_path))
+        with mock.patch.object(C, "verify"):
+            C.apply_set(manifest, ["face-loss-return", "face-frame-sync"])
+            with self.assertRaisesRegex(C.LayerError, "requires face-loss-return"):
+                C.change(manifest, "face-loss-return", enable=False)
 
     def test_unknown_layer_refuses_the_whole_set(self) -> None:
         with self.assertRaises(KeyError):
@@ -404,19 +432,19 @@ class TurnStatusTest(unittest.TestCase):
 
     def test_matching_version_passes(self) -> None:
         layer = mock.Mock(version="2026-12-05.1")
-        layer.name = "turn-towards-person"
+        layer.name = "body-catch-up"
         with self._status({"version": "2026-12-05.1"}):
-            C._verify_turn_status(layer)
+            C._verify_live_status(layer, C.BODY_CATCH_UP_STATUS_URL)
 
     def test_other_version_or_no_answer_fails(self) -> None:
         layer = mock.Mock(version="2026-12-05.1")
-        layer.name = "turn-towards-person"
+        layer.name = "body-catch-up"
         with self._status({"version": "old"}):
             with self.assertRaisesRegex(C.LayerError, "reports version"):
-                C._verify_turn_status(layer)
+                C._verify_live_status(layer, C.BODY_CATCH_UP_STATUS_URL)
         with mock.patch.object(C, "urlopen", side_effect=OSError("404")):
             with self.assertRaisesRegex(C.LayerError, "does not answer"):
-                C._verify_turn_status(layer)
+                C._verify_live_status(layer, C.BODY_CATCH_UP_STATUS_URL)
 
 
 class InstalledPackageCheckTest(unittest.TestCase):

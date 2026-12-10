@@ -20,6 +20,7 @@ class Layer:
     compatible_daemon_versions: tuple[str, ...]
     verifier: dict[str, object]
     sha256: dict[str, str]
+    requires: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, value: dict[str, object]) -> "Layer":
@@ -37,6 +38,7 @@ class Layer:
             ),
             verifier=dict(value.get("verifier", {})),
             sha256={str(k): str(v) for k, v in dict(value.get("sha256", {})).items()},
+            requires=tuple(str(v) for v in value.get("requires", [])),
         )
 
     @property
@@ -62,7 +64,21 @@ class Manifest:
         hooks = [layer.hook for layer in layers if layer.hook]
         if len(hooks) != len(set(hooks)):
             raise ValueError("layer hook module names must be unique")
+        for layer in layers:
+            for required in layer.requires:
+                if required not in names:
+                    raise ValueError(f"{layer.name} requires unknown layer {required!r}")
         return cls(str(raw["bootstrap_path"]), layers)
+
+    def missing_requirements(self, names: list[str]) -> dict[str, list[str]]:
+        """For each layer in ``names``, the layers it requires that are not in ``names``."""
+        wanted = set(names)
+        missing: dict[str, list[str]] = {}
+        for name in names:
+            absent = [r for r in self.by_name(name).requires if r not in wanted]
+            if absent:
+                missing[name] = absent
+        return missing
 
     def by_name(self, name: str) -> Layer:
         for layer in self.layers:

@@ -39,7 +39,7 @@ deploy_manager() {
     *) echo "unexpected remote temporary path: ${remote_tmp}" >&2; exit 1 ;;
   esac
 
-  ssh_ "mkdir -p '${remote_tmp}/bootstrap' '${remote_tmp}/diagnostics' '${remote_tmp}/calibration' '${remote_tmp}/face-loss-return' '${remote_tmp}/body-motor-igain' '${remote_tmp}/face-frame-sync' '${remote_tmp}/turn-towards-person' '${remote_tmp}/camera-model'"
+  ssh_ "mkdir -p '${remote_tmp}/bootstrap' '${remote_tmp}/diagnostics' '${remote_tmp}/calibration' '${remote_tmp}/face-loss-return' '${remote_tmp}/body-motor-igain' '${remote_tmp}/face-frame-sync' '${remote_tmp}/face-tracking-tuning' '${remote_tmp}/body-catch-up' '${remote_tmp}/camera-model' '${remote_tmp}/head-envelope'"
   scp_ "${HERE}/layerctl.py" "${HERE}/layer_plan.py" "${MANIFEST_PATH}" \
     "${HERE}/remote_entrypoint.sh" \
     "${TARGET}:${remote_tmp}/"
@@ -61,15 +61,21 @@ deploy_manager() {
   scp_ "${CATALOG_DIR}/layers/face_frame_sync/face_frame_sync.py" \
     "${CATALOG_DIR}/layers/face_frame_sync/verify.py" \
     "${TARGET}:${remote_tmp}/face-frame-sync/"
-  scp_ "${CATALOG_DIR}/layers/turn_towards_person/turn_towards_person.py" \
-    "${CATALOG_DIR}/layers/turn_towards_person/ttp_core.py" \
-    "${CATALOG_DIR}/layers/turn_towards_person/ttp_body_controller.py" \
-    "${CATALOG_DIR}/layers/turn_towards_person/verify.py" \
-    "${TARGET}:${remote_tmp}/turn-towards-person/"
+  scp_ "${CATALOG_DIR}/layers/face_tracking_tuning/face_tracking_tuning.py" \
+    "${CATALOG_DIR}/layers/face_tracking_tuning/verify.py" \
+    "${TARGET}:${remote_tmp}/face-tracking-tuning/"
+  scp_ "${CATALOG_DIR}/layers/body_catch_up/body_catch_up.py" \
+    "${CATALOG_DIR}/layers/body_catch_up/bcu_core.py" \
+    "${CATALOG_DIR}/layers/body_catch_up/bcu_body_controller.py" \
+    "${CATALOG_DIR}/layers/body_catch_up/verify.py" \
+    "${TARGET}:${remote_tmp}/body-catch-up/"
   scp_ "${CATALOG_DIR}/layers/camera_model/camera_model.py" \
     "${CATALOG_DIR}/layers/camera_model/camera_model.json" \
     "${CATALOG_DIR}/layers/camera_model/verify.py" \
     "${TARGET}:${remote_tmp}/camera-model/"
+  scp_ "${CATALOG_DIR}/layers/head_envelope/head_envelope.py" \
+    "${CATALOG_DIR}/layers/head_envelope/verify.py" \
+    "${TARGET}:${remote_tmp}/head-envelope/"
 
   ssh_ "sudo install -d -m 0755 \
       /opt/reachy-mini-layer-manager \
@@ -79,8 +85,10 @@ deploy_manager() {
       /opt/reachy-mini-layers/face-loss-return \
       /opt/reachy-mini-layers/body-motor-igain \
       /opt/reachy-mini-layers/face-frame-sync \
-      /opt/reachy-mini-layers/turn-towards-person \
+      /opt/reachy-mini-layers/face-tracking-tuning \
+      /opt/reachy-mini-layers/body-catch-up \
       /opt/reachy-mini-layers/camera-model \
+      /opt/reachy-mini-layers/head-envelope \
       /etc/reachy-mini-layer-manager && \
     sudo install -m 0755 '${remote_tmp}/layerctl.py' \
       /opt/reachy-mini-layer-manager/layerctl.py && \
@@ -100,10 +108,14 @@ deploy_manager() {
       /opt/reachy-mini-layers/body-motor-igain/ && \
     sudo install -m 0644 '${remote_tmp}/face-frame-sync/'*.py \
       /opt/reachy-mini-layers/face-frame-sync/ && \
-    sudo install -m 0644 '${remote_tmp}/turn-towards-person/'*.py \
-      /opt/reachy-mini-layers/turn-towards-person/ && \
+    sudo install -m 0644 '${remote_tmp}/face-tracking-tuning/'*.py \
+      /opt/reachy-mini-layers/face-tracking-tuning/ && \
+    sudo install -m 0644 '${remote_tmp}/body-catch-up/'*.py \
+      /opt/reachy-mini-layers/body-catch-up/ && \
     sudo install -m 0644 '${remote_tmp}/camera-model/'*.py '${remote_tmp}/camera-model/'*.json \
       /opt/reachy-mini-layers/camera-model/ && \
+    sudo install -m 0644 '${remote_tmp}/head-envelope/'*.py \
+      /opt/reachy-mini-layers/head-envelope/ && \
     sudo install -m 0755 '${remote_tmp}/remote_entrypoint.sh' \
       /usr/local/bin/reachy-layers && \
     rm -rf '${remote_tmp}'" || {

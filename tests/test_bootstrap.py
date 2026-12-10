@@ -2,12 +2,13 @@
 
 ``decide`` is tested directly. The end-to-end tests start a fresh interpreter
 with the bootstrap on PYTHONPATH, as the daemon's systemd drop-in does, and
-need an interpreter with ``reachy-mini`` installed; they skip otherwise.
+build their own small installed copy of ``reachy-mini`` (package and metadata,
+as pip lays them out on the robot), so they run with any interpreter, including
+one where reachy-mini is installed in editable mode from a source folder.
 """
 
 from __future__ import annotations
 
-import importlib.metadata
 import importlib.util
 import json
 import os
@@ -27,10 +28,7 @@ bootstrap = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bootstrap)
 del os.environ["REACHY_LAYER_BOOTSTRAP_NO_RUN"]
 
-try:
-    INSTALLED = importlib.metadata.version("reachy-mini")
-except importlib.metadata.PackageNotFoundError:
-    INSTALLED = None
+INSTALLED = "1.16.0"  # version of the installed copy the start-up tests build
 
 CATALOG = {
     "layers": [
@@ -70,7 +68,6 @@ class DecideTest(unittest.TestCase):
             self.assertEqual(set(refused), {"hook_a"})
 
 
-@unittest.skipIf(INSTALLED is None, "this interpreter has no reachy-mini installed")
 class StartupTest(unittest.TestCase):
     """A fresh interpreter, started the way the daemon's drop-in starts it."""
 
@@ -83,6 +80,16 @@ class StartupTest(unittest.TestCase):
             "import sys\ndef apply():\n    print('PROBE APPLIED', file=sys.stderr)\n"
         )
         self.hooks = hooks
+        # An installed reachy-mini, laid out as pip does it in site-packages.
+        site = self.root / "site-packages"
+        (site / "reachy_mini").mkdir(parents=True)
+        (site / "reachy_mini" / "__init__.py").write_text("")
+        metadata = site / f"reachy_mini-{INSTALLED}.dist-info"
+        metadata.mkdir()
+        (metadata / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: reachy-mini\nVersion: {INSTALLED}\n"
+        )
+        self.site = site
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -95,7 +102,7 @@ class StartupTest(unittest.TestCase):
         }]}))
         env = {k: v for k, v in os.environ.items() if not k.startswith("REACHY_")}
         env["PYTHONPATH"] = ":".join(
-            [str(BOOTSTRAP_DIR), str(self.hooks), *map(str, extra_path or [])]
+            [str(BOOTSTRAP_DIR), str(self.hooks), *map(str, extra_path or []), str(self.site)]
         )
         env["REACHY_LOCAL_LAYER_HOOKS"] = "probe_hook"
         env["REACHY_LAYER_MANIFEST"] = str(manifest)
